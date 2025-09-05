@@ -3,7 +3,8 @@
 set -e
 
 #readonly DOCKER_USER="${USER:-root}"
-readonly DOCKER_USER="rumono"
+# readonly DOCKER_USER="rumono"
+readonly DOCKER_USER="ubuntu"
 readonly PWD=`pwd`
 
 if [ -z "$1" ]; then

@@ -62,8 +62,8 @@ RUN apt update \
     wllvm
 
 ARG USERNAME
-ARG USER_UID
-ARG USER_GID
+# ARG USER_UID
+# ARG USER_GID
 ARG USER_HOME=/home/${USERNAME}
 ARG FUZZ_TARGET_GENERATOR_DIR=${USER_HOME}/RuMono
 
@@ -71,9 +71,11 @@ ENV PATH="${USER_HOME}/.cargo/bin:${PATH}"
 ENV PATH="${FUZZ_TARGET_GENERATOR_DIR}/build/x86_64-unknown-linux-gnu/stage2/bin:${PATH}"
 ENV PATH="${FUZZ_TARGET_GENERATOR_DIR}/build/x86_64-unknown-linux-gnu/stage2-tools-bin:${PATH}"
 
-RUN (groupadd --gid=${USER_GID} ${USERNAME} || true) \
-    && (useradd --shell=/usr/bin/zsh --uid=${USER_UID} --gid=${USER_GID} --create-home ${USERNAME} || true) \
-    && echo "${USERNAME}  ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+# RUN (groupadd --gid=${USER_GID} ${USERNAME} || true) \
+#     && (useradd --shell=/usr/bin/zsh --uid=${USER_UID} --gid=${USER_GID} --create-home ${USERNAME} || true) \
+#     && echo "${USERNAME}  ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
+
+RUN echo "${USERNAME}  ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
 
 #install rustup
 USER ${USERNAME}
