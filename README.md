@@ -23,9 +23,25 @@ To build our tool, run `scripts/build-in-docker` at the project directory. This 
 ## Start Fuzzing
 
 1. Run `scripts/enable-afl-on-host` **on the host machine**. This script will enable afl to run on host. Running this script requires logging as root. You can run `sudo su` to switch to root. Then `exit` to normal user.
-2. Now you can use `rumono` command. Run `rumono gen` at the root of crate to synthesize fuzz drivers for your library. The synthesized fuzz drivers will save at `fuzz_target` directory. You can use `--crate <crate_name>` to specify the crate synthesized for, and use `--dir <dir>` to specify crate directory.
-3. Run `rumono build` to build cargo project for each fuzz drivers source code.
-4. Run `rumono fuzz [-l <LOOPCOUNT>] [-t <TIMEOUT>]` to start fuzzing all fuzz drivers. `-l <LOOPCOUNT>` is needed for collecting coverage information, and `-t <TIMEOUT>` is used to control the time of fuzz.
-5. (Optional) Run `rumono cov` to generate coverage report.
+2. Now you can use `rumono` command. Synthesis and fuzzing are separated in practice:
+   - synthesis: `rumono gen` + `rumono build`
+   - fuzzing: `rumono fuzz`
+3. Run `rumono gen` at the root of crate to synthesize fuzz drivers for your library. The synthesized fuzz drivers will save at `fuzz_target` directory. You can use `--crate <crate_name>` to specify the crate synthesized for, and use `--dir <dir>` to specify crate directory.
+4. Run `rumono build` to build cargo project for each fuzz driver source file.
+5. Run `rumono fuzz [-l <LOOPCOUNT>] [-t <TIMEOUT>]` to start fuzzing all fuzz drivers. `-l <LOOPCOUNT>` is needed for collecting coverage information, and `-t <TIMEOUT>` is used to control the time of fuzz.
+6. (Optional) Run `rumono cov` to generate coverage report.
 
 **Note**: If the library is a workspace containing serveral crates, `rumono gen` should be run at the workspace root, while other subcommands of `rumono` should be run at the crate root.
+
+## Batch Script Notes
+
+- `scripts/rumono-batch.sh` writes phase logs separately for each crate: `gen.log`, `build.log`, and `fuzz.log`.
+- Fuzz stage runs with `AFL_EXIT_WHEN_DONE=1` and `AFL_NO_AFFINITY=1`.
+- Use `--cpu-list 0-31` to constrain the batch run to a specific CPU set via `taskset`.
+- Build phase is considered successful only when `rumono build` exits with code `0` **and** expected built binaries exist for generated targets.
+- Build now pins compatibility dependencies for old Cargo automatically via `fuzz_target/.cargo/config.toml`:
+  - `afl = 0.15.15`
+  - `home = 0.5.11`
+  - `deranged = 0.5.2` when available
+- The batch script records both wall-clock duration and process-group CPU time per phase; collector outputs include `gen_cpu_time_sec`, `build_cpu_time_sec`, and `fuzz_cpu_time_sec`.
+- Some toolchain/dependency compatibility issues may still remain; unresolved external errors are preserved in build logs and reported as failures.

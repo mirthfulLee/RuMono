@@ -1,15 +1,18 @@
 #!/bin/env python3
 import argparse
+import glob
 import os
 import re
+import shlex
 import subprocess
+import sys
 import toml
 
 
 def panic(message):
     print("Error!")
     print(message)
-    exit()
+    sys.exit(1)
 
 
 def run_process(cmd, show=False):
@@ -17,17 +20,22 @@ def run_process(cmd, show=False):
     if show:
         process = subprocess.Popen(cmd, shell=True)
         process.communicate()
+        rc = process.returncode
+        if rc != 0:
+            print(f"RuMono failed when executing command (exit {rc}).")
+        return rc, "", ""
     else:
         process = subprocess.Popen(
             cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE
         )
         out, err = process.communicate()
-        out, err = out.decode(), err.decode()
-        if process.returncode != 0:
+        out, err = out.decode(errors="replace"), err.decode(errors="replace")
+        rc = process.returncode
+        if rc != 0:
             print(
-                f"RuMono failed when executing command.\nstdout:\n{out}\nstderr:\n{err}"
+                f"RuMono failed when executing command (exit {rc}).\nstdout:\n{out}\nstderr:\n{err}"
             )
-        return out, err
+        return rc, out, err
 
 
 def get_info_from_rustdoc_string(rustdoc_str):
@@ -50,9 +58,7 @@ def find_str_from_matches(matches, crate):
         if name == crate:
             match_str = match
             return match_str
-    print(f"can't find crate: {crate}")
-    print(f"all documented crate: {alls}")
-    exit(1)
+    panic(f"can't find crate: {crate}\nall documented crate: {alls}")
 
 
 def get_current_crate():
@@ -64,6 +70,121 @@ def get_current_crate():
         crate_name = parsed["package"]["name"]
         crate_version = parsed["package"]["version"]
     return crate_name, crate_version
+
+
+def find_home_compat_source_path():
+    pattern = os.path.join(
+        os.path.expanduser("~"),
+        ".cargo",
+        "registry",
+        "src",
+        "*",
+        "home-0.5.11",
+    )
+    matches = [path for path in glob.glob(pattern) if os.path.isdir(path)]
+    if not matches:
+        return ""
+    return sorted(matches)[0]
+
+
+def find_afl_compat_source_path():
+    pattern = os.path.join(
+        os.path.expanduser("~"),
+        ".cargo",
+        "registry",
+        "src",
+        "*",
+        "afl-0.15.15",
+    )
+    matches = [path for path in glob.glob(pattern) if os.path.isdir(path)]
+    if not matches:
+        return ""
+    return sorted(matches)[0]
+
+
+def find_deranged_compat_source_path():
+    pattern = os.path.join(
+        os.path.expanduser("~"),
+        ".cargo",
+        "registry",
+        "src",
+        "*",
+        "deranged-0.5.2",
+    )
+    matches = [path for path in glob.glob(pattern) if os.path.isdir(path)]
+    if not matches:
+        return ""
+    return sorted(matches)[0]
+
+
+def ensure_dependency_pin_config():
+    afl_compat_path = find_afl_compat_source_path()
+    home_compat_path = find_home_compat_source_path()
+    deranged_compat_path = find_deranged_compat_source_path()
+    if not afl_compat_path:
+        print(
+            "Warning: compatible afl v0.15.15 source was not found. "
+            "Build may still fail with edition2024 incompatibility."
+        )
+        return False
+    if not home_compat_path:
+        print(
+            "Warning: compatible home v0.5.11 source was not found. "
+            "Build may still fail with edition2024 incompatibility."
+        )
+        return False
+
+    fuzz_target_dir = os.path.join(os.getcwd(), "fuzz_target")
+    if not os.path.isdir(fuzz_target_dir):
+        return False
+
+    cargo_cfg_dir = os.path.join(fuzz_target_dir, ".cargo")
+    cargo_cfg_path = os.path.join(cargo_cfg_dir, "config.toml")
+    os.makedirs(cargo_cfg_dir, exist_ok=True)
+    content = (
+        "# Added by rumono build to pin compatible dependencies for old Cargo.\n"
+        "[patch.crates-io]\n"
+        f'afl = {{ path = "{afl_compat_path}" }}\n'
+        f'home = {{ path = "{home_compat_path}" }}\n'
+    )
+    if deranged_compat_path:
+        content += f'deranged = {{ path = "{deranged_compat_path}" }}\n'
+    with open(cargo_cfg_path, "w", encoding="utf-8") as f:
+        f.write(content)
+    pinned = ["afl=0.15.15", "home=0.5.11"]
+    if deranged_compat_path:
+        pinned.append("deranged=0.5.2")
+    print(
+        "Pinned dependencies via fuzz_target/.cargo/config.toml "
+        f"({', '.join(pinned)})."
+    )
+    return True
+
+
+def has_home_edition2024_incompatibility():
+    build_log_path = os.path.join(os.getcwd(), "fuzz_target", "build.log")
+    if not os.path.isfile(build_log_path):
+        return False
+    try:
+        content = open(build_log_path, "r", encoding="utf-8", errors="replace").read()
+    except OSError:
+        return False
+    return "feature `edition2024` is required" in content and "home v0.5.12" in content
+
+
+def pin_home_dependency():
+    manifest_path = os.path.join("fuzz_target", "build", "Cargo.toml")
+    if not os.path.isfile(manifest_path):
+        print(
+            "Skip dependency pinning: fuzz_target/build/Cargo.toml does not exist."
+        )
+        return 2
+    cmd = (
+        "cargo update --manifest-path fuzz_target/build/Cargo.toml "
+        "-p home --precise 0.5.11"
+    )
+    rc, _, _ = run_process(cmd)
+    return rc
 
 
 def sub_cmd_gen(argument):
@@ -81,10 +202,14 @@ def sub_cmd_gen(argument):
     print(f"generate fuzz drivers for: {crate_name}")
 
     # clean project
-    run_process("cargo clean")
+    rc, _, _ = run_process("cargo clean")
+    if rc != 0:
+        return rc
 
     # generate command
-    out, err = run_process("cargo doc -v")
+    rc, out, err = run_process("cargo doc -v")
+    if rc != 0:
+        return rc
     # print(out,err)
 
     matches = re.findall(r"Running `rustdoc(.+?)`", err, re.S)
@@ -93,6 +218,8 @@ def sub_cmd_gen(argument):
     name, ver = get_info_from_rustdoc_string(match_str)
 
     cmd = f"cd {workspace}\n"
+    cmd += f"export CARGO_PKG_NAME={shlex.quote(name)}\n"
+    cmd += f"export CARGO_PKG_VERSION={shlex.quote(ver)}\n"
     cmd += "fuzz-target-generator" + match_str
     # + " --document-private-items --document-hidden-items -Z unstable-options" # Experimental Argument
     if workspace != crate_dir:
@@ -105,14 +232,21 @@ def sub_cmd_gen(argument):
     print("generate fuzz drivers")
 
     # run command
-    run_process(f"sh {gen_script_path} > rumono.log 2> rumono.errlog")
+    rc, _, _ = run_process(f"sh {gen_script_path} > rumono.log 2> rumono.errlog")
+    if rc != 0:
+        return rc
     with open("rumono.log", "r") as f:
         content = f.read()
-        statistic = re.findall(
+        statistics = re.findall(
             r"(====== statistic ======.+?)=======================", content, re.S
-        )[0]
+        )
+    if not statistics:
+        print("RuMono failed to extract synthesis statistics from rumono.log.")
+        return 2
+    statistic = statistics[0]
     # show result
     print(statistic)
+    return 0
 
 
 def sub_cmd_build(argument):
@@ -121,8 +255,23 @@ def sub_cmd_build(argument):
         crate_name = argument.crate
     num_input = argument.num_input
     print(f"Build for: {crate_name}")
-    run_process(f"afl_scripts -f {num_input}", show=True)
-    run_process(f"afl_scripts -b {crate_name}", show=True)
+    ensure_dependency_pin_config()
+    rc, _, _ = run_process(f"afl_scripts -f {num_input}", show=True)
+    if rc != 0:
+        return rc
+    build_cmd = f"afl_scripts -b {shlex.quote(crate_name)}"
+    rc, _, _ = run_process(build_cmd, show=True)
+
+    if has_home_edition2024_incompatibility():
+        print(
+            "Detected home/edition2024 incompatibility. "
+            "Pinning home to 0.5.11 and retrying build once."
+        )
+        pin_rc = pin_home_dependency()
+        if pin_rc != 0:
+            return pin_rc
+        rc, _, _ = run_process(build_cmd, show=True)
+    return rc
 
 
 def sub_cmd_fuzz(argument):
@@ -133,11 +282,13 @@ def sub_cmd_fuzz(argument):
     if argument.timeout:
         timeout = argument.timeout
         cmd += f" --timeout {timeout}"
-    run_process(cmd, show=True)
+    rc, _, _ = run_process(cmd, show=True)
+    return rc
 
 
 def sub_cmd_cov(argument):
-    run_process("afl_scripts -cov", show=True)
+    rc, _, _ = run_process("afl_scripts -cov", show=True)
+    return rc
 
 
 # define parser
@@ -172,6 +323,7 @@ coverage_parser.set_defaults(func=sub_cmd_cov)
 args = parser.parse_args()  # 处理输入的参数
 if not hasattr(args, "func"):
     # 无参数时跳转到-h
-    args = parser.parse_args(["-h"])
+    parser.parse_args(["-h"])
+    sys.exit(0)
 else:
-    args.func(args)  # 跳转到对应的函数
+    sys.exit(args.func(args))  # 跳转到对应的函数
